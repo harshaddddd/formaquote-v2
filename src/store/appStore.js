@@ -30,12 +30,34 @@ export const useAppStore = create((set, get) => ({
     set({ loading: true });
     try {
       const storage = await getStorage();
-      const [projects, catalog, specOptions, settings] = await Promise.all([
+      const [projects, catalog, specOptions, rawSettings] = await Promise.all([
         storage.listProjects(),
         storage.getCatalog(),
         storage.getSpecOptions(),
         storage.getSettings(),
       ]);
+      // Auto-upgrade retired Gemini 2.0/2.5 model IDs in previously saved settings.
+      const retiredFast = new Set(['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite']);
+      const retiredAcc = new Set(['gemini-2.5-pro', 'gemini-2.5-flash']);
+      let settings = rawSettings;
+      if (
+        settings?.ai &&
+        (retiredFast.has(settings.ai.fastModel) || retiredAcc.has(settings.ai.accurateModel))
+      ) {
+        settings = {
+          ...settings,
+          ai: {
+            ...settings.ai,
+            fastModel: retiredFast.has(settings.ai.fastModel)
+              ? DEFAULT_SETTINGS.ai.fastModel
+              : settings.ai.fastModel,
+            accurateModel: retiredAcc.has(settings.ai.accurateModel)
+              ? DEFAULT_SETTINGS.ai.accurateModel
+              : settings.ai.accurateModel,
+          },
+        };
+        storage.saveSettings(settings).catch(() => {});
+      }
       applyBrandColor(settings?.company?.brandColor || '#6B2D3F');
       set({
         initialized: true,

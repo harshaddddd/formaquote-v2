@@ -253,8 +253,8 @@ export function SettingsPage() {
             grandTotal: 100000,
           },
           models: {
-            fast: ai.fastModel || 'gemini-2.5-flash',
-            accurate: ai.accurateModel || 'gemini-2.5-pro',
+            fast: ai.fastModel || 'gemini-3.5-flash-lite',
+            accurate: ai.accurateModel || 'gemini-3.8-flash',
           },
           apiKey: ai.geminiApiKey?.trim() || undefined,
         }),

@@ -1,5 +1,20 @@
 // api/ai.js — Vercel serverless AI proxy (plain fetch, no SDK, GEMINI_API_KEY read on server only) (§0.4, §11.4).
 
+const DEFAULT_FAST_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_ACCURATE_MODEL = 'gemini-3.8-flash';
+const RETIRED_MODEL_MAP = {
+  'gemini-2.5-flash': DEFAULT_FAST_MODEL,
+  'gemini-2.5-pro': DEFAULT_ACCURATE_MODEL,
+  'gemini-2.0-flash': DEFAULT_FAST_MODEL,
+  'gemini-2.0-flash-lite': DEFAULT_FAST_MODEL,
+};
+
+function resolveModel(name, fallback) {
+  const clean = String(name || '').trim().replace(/^models\//, '');
+  if (!clean) return fallback;
+  return RETIRED_MODEL_MAP[clean] || clean;
+}
+
 const SYSTEM_PROMPTS = {
   plan_read: `You are an architectural floor plan reader for an Indian interior estimation app.
 Rules:
@@ -143,11 +158,10 @@ export default async function handler(req, res) {
       userParts.push({ text: `Quotation summary:\n${JSON.stringify(payload)}` });
     }
 
-    const primaryModel =
-      task === 'plan_read'
-        ? models.accurate || 'gemini-2.5-pro'
-        : models.fast || 'gemini-2.5-flash';
-    const fallbackModel = models.fast || 'gemini-2.5-flash';
+    const fastModel = resolveModel(models.fast, DEFAULT_FAST_MODEL);
+    const accurateModel = resolveModel(models.accurate, DEFAULT_ACCURATE_MODEL);
+    const primaryModel = task === 'plan_read' ? accurateModel : fastModel;
+    const fallbackModel = fastModel;
 
     const chain =
       primaryModel === fallbackModel

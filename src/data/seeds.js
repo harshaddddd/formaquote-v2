@@ -251,8 +251,8 @@ export const DEFAULT_SETTINGS = {
   designRules: { ...DEFAULT_DESIGN_RULES },
   ai: {
     geminiApiKey: '',
-    fastModel: 'gemini-2.5-flash',
-    accurateModel: 'gemini-2.5-pro',
+    fastModel: 'gemini-3.5-flash-lite',
+    accurateModel: 'gemini-3.8-flash',
   },
   catalogMapping: {},
   seeded: false,

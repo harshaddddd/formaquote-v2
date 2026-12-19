@@ -99,8 +99,8 @@ export function PlanTab() {
           task: 'plan_read',
           payload: { files: enrichedFiles, context: { bhk: brief.bhk, notes: brief.notes } },
           models: {
-            fast: settings?.ai?.fastModel || 'gemini-2.5-flash',
-            accurate: settings?.ai?.accurateModel || 'gemini-2.5-pro',
+            fast: settings?.ai?.fastModel || 'gemini-3.5-flash-lite',
+            accurate: settings?.ai?.accurateModel || 'gemini-3.8-flash',
           },
           apiKey: settings?.ai?.geminiApiKey || '',
         }),
@@ -179,7 +179,7 @@ export function PlanTab() {
         body: JSON.stringify({
           task: 'brief_extract',
           payload: { notes: notesText },
-          models: { fast: settings?.ai?.fastModel || 'gemini-2.5-flash' },
+          models: { fast: settings?.ai?.fastModel || 'gemini-3.5-flash-lite' },
           apiKey: settings?.ai?.geminiApiKey || '',
         }),
       });
