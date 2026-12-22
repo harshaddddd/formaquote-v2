@@ -11,6 +11,7 @@ import { createLine, createRoom, uid } from '../data/factories.js';
 import { isWoodworkRoom, nextRoomName } from '../core/roomTypes.js';
 import { roundRupee } from '../core/money.js';
 import { applyBulkAdjust } from '../data/seeds.js';
+import { needsDesignRegenerate } from '../design/geometryAdapter.js';
 import { useAppStore } from './appStore.js';
 
 const MAX_HISTORY = 50;
@@ -115,6 +116,16 @@ export const useProjectStore = create((set, get) => ({
           doc = { ...mirror.doc, revision: doc.revision };
         }
         clearCrashMirror(projectId);
+      }
+
+      // Migrate legacy saved designs whose runs lack `side` (old wall/mirroring format)
+      if (Array.isArray(doc.rooms)) {
+        doc = {
+          ...doc,
+          rooms: doc.rooms.map((r) =>
+            needsDesignRegenerate(r) && !r.needsRegenerate ? { ...r, needsRegenerate: true } : r
+          ),
+        };
       }
 
       const firstRoomId = doc.rooms?.[0]?.id || null;
@@ -242,6 +253,30 @@ export const useProjectStore = create((set, get) => ({
   },
 
   // ---- Room Operations ----
+  // Canonical single writer for room layout across Brief, Verify, and Design Room tab (U2).
+  setRoomLayout: (roomId, layout, source = 'user') => {
+    get().mutate((p) => {
+      const target = (p.rooms || []).find((r) => r.id === roomId);
+      const nextRooms = (p.rooms || []).map((r) =>
+        r.id === roomId ? { ...r, layout, layoutSource: source } : r
+      );
+      let nextBrief = p.brief;
+      if (target && source === 'user' && p.brief?.roomOptions?.[target.type]) {
+        nextBrief = {
+          ...p.brief,
+          roomOptions: {
+            ...p.brief.roomOptions,
+            [target.type]: {
+              ...p.brief.roomOptions[target.type],
+              layout: layout === 'auto' ? undefined : layout,
+            },
+          },
+        };
+      }
+      return { ...p, rooms: nextRooms, brief: nextBrief };
+    });
+  },
+
   addRoom: (typeId) => {
     const cur = get().project;
     if (!cur) return null;

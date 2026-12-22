@@ -14,6 +14,7 @@ const OPEN_DOOR_RAD = (70 * Math.PI) / 180;
 function AnimatedPart({
   part,
   matProps,
+  dimmed = false,
   isHovered,
   isHighlightedPart,
   openTarget,
@@ -74,12 +75,12 @@ function AnimatedPart({
             color={matProps.color}
             roughness={matProps.roughness}
             metalness={matProps.metalness}
-            transparent={matProps.transparent}
-            opacity={matProps.opacity}
+            transparent={dimmed || matProps.transparent}
+            opacity={dimmed ? 0.15 : matProps.opacity}
             emissive={emissive}
             emissiveIntensity={emissiveIntensity}
           />
-          <Edges color="#4F202E" transparent opacity={0.35} />
+          <Edges color={PALETTE_3D.edgeLine} transparent opacity={dimmed ? 0.08 : 0.35} />
         </mesh>
       </group>
     );
@@ -93,12 +94,12 @@ function AnimatedPart({
           color={matProps.color}
           roughness={matProps.roughness}
           metalness={matProps.metalness}
-          transparent={matProps.transparent}
-          opacity={matProps.opacity}
+          transparent={dimmed || matProps.transparent}
+          opacity={dimmed ? 0.15 : matProps.opacity}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
         />
-        <Edges color="#4F202E" transparent opacity={0.35} />
+        <Edges color={PALETTE_3D.edgeLine} transparent opacity={dimmed ? 0.08 : 0.35} />
       </mesh>
     </group>
   );
@@ -123,6 +124,7 @@ export function Module3D({
   selectedPartId,
   isHovered,
   isHighlighted,
+  dimmed = false,
   globalOpenDoors,
   showLabels,
   mode = 'ftin',
@@ -294,13 +296,14 @@ export function Module3D({
       }}
     >
       {parts.map((p) => {
-        const matProps = resolvePartMaterialProps(p.material, roomSpec, mod.finish);
+        const matProps = resolvePartMaterialProps(p.material, roomSpec, mod.finish, rowName);
         const isHighlightedPart = isSelected && selectedPartId && p.userData?.partId === selectedPartId;
         return (
           <AnimatedPart
             key={p.id}
             part={p}
             matProps={matProps}
+            dimmed={dimmed}
             isHovered={isHovered}
             isHighlightedPart={isHighlightedPart}
             openTarget={openTarget}
@@ -411,14 +414,14 @@ export function Module3D({
         </Html>
       )}
 
-      {/* Interactive Dimension Chips */}
+      {/* Interactive Dimension Chips (U3 §5.2 white pill style, clickable) */}
       {isSelected && (
         <>
           <Html position={[W / 2, H + 0.38, D / 2]} center distanceFactor={13}>
             <button
               type="button"
               onClick={(e) => handleSelectChip('width', e)}
-              className="px-2 py-0.5 rounded-full bg-brand text-white text-[11px] font-semibold shadow-md whitespace-nowrap cursor-pointer tabular-nums hover:brightness-110"
+              className="px-2 py-0.5 rounded-full bg-white text-[#1F1A17] border border-brand text-[11px] font-semibold shadow-sm whitespace-nowrap cursor-pointer tabular-nums hover:bg-brand-soft"
             >
               W {formatLength(W, mode)}
             </button>
@@ -427,7 +430,7 @@ export function Module3D({
             <button
               type="button"
               onClick={(e) => handleSelectChip('height', e)}
-              className="px-2 py-0.5 rounded-full bg-surface text-brand border border-brand text-[11px] font-semibold shadow-md whitespace-nowrap cursor-pointer tabular-nums hover:bg-brand-soft"
+              className="px-2 py-0.5 rounded-full bg-white text-[#1F1A17] border border-brand text-[11px] font-semibold shadow-sm whitespace-nowrap cursor-pointer tabular-nums hover:bg-brand-soft"
             >
               H {formatLength(H, mode)}
             </button>
@@ -436,7 +439,7 @@ export function Module3D({
             <button
               type="button"
               onClick={(e) => handleSelectChip('depth', e)}
-              className="px-2 py-0.5 rounded-full bg-surface text-brand border border-brand text-[11px] font-semibold shadow-md whitespace-nowrap cursor-pointer tabular-nums hover:bg-brand-soft"
+              className="px-2 py-0.5 rounded-full bg-white text-[#1F1A17] border border-brand text-[11px] font-semibold shadow-sm whitespace-nowrap cursor-pointer tabular-nums hover:bg-brand-soft"
             >
               D {formatLength(D, mode)}
             </button>

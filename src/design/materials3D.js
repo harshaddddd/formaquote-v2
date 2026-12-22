@@ -10,9 +10,11 @@ export const PALETTE_3D = {
   granite: '#4A4744',
   stainless: '#C4C7CC',
   glass: '#BFD9E6',
+  backsplash: '#E9E4DA',
   wall: '#F4F0EA',
   floor: '#D8D2C8',
   handle: '#B8BCC2',
+  edgeLine: '#3A2A22',
   carcass: '#E6DDD1',
   plinth: '#5A544E',
   wicker: '#C49B66',
@@ -38,8 +40,28 @@ export function resolveCounterHex(specLabel = '') {
   return PALETTE_3D.quartz;
 }
 
-export function resolvePartMaterialProps(partMaterial, roomSpec = {}, modFinish = '') {
+export function resolvePartMaterialProps(partMaterial, roomSpec = {}, modFinish = '', rowName = '') {
   if (partMaterial === 'shutter') {
+    // U4 §6.3 default two-tone: base units = wood (#B98B5E), upper & loft = light (#EFEDE8)
+    const isWallRow = rowName === 'upper' || rowName === 'loft' || rowName === 'wloft';
+    if (!modFinish && isWallRow && (!roomSpec.shutter || /gloss|laminate/i.test(roomSpec.shutter))) {
+      return {
+        color: PALETTE_3D.highGlossWhite,
+        roughness: 0.35,
+        metalness: 0.04,
+        transparent: false,
+        opacity: 1,
+      };
+    }
+    if (!modFinish && rowName === 'base' && (!roomSpec.shutter || /high gloss|gloss/i.test(roomSpec.shutter))) {
+      return {
+        color: PALETTE_3D.laminateWood,
+        roughness: 0.55,
+        metalness: 0.02,
+        transparent: false,
+        opacity: 1,
+      };
+    }
     const label = modFinish || roomSpec.shutter || 'High Gloss Laminate';
     const isGloss = /gloss|acrylic/i.test(label);
     return {

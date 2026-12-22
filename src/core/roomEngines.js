@@ -1,25 +1,70 @@
-// src/core/roomEngines.js — Pure auto-layout engines for EVERY room type in §4, §7, §8.4. PURE.
+// src/core/roomEngines.js — Pure auto-layout engines for EVERY room type using U1 geometry core (U5 §7). PURE.
+// Every room uses: chooseWall / planBedroom / planRuns -> physical-order runs ({ side, u0, u1, netFt, rows }) -> validateRoom.
 import { r2 } from './measure.js';
-import { applyCornerDeduction } from './geometry.js';
+import { SIDES, oppositeSide, wallLength } from './frames.js';
+import { planRuns } from './runs.js';
+import { chooseWall } from './walls.js';
+import { planBedroom } from './bedroom.js';
 import { createModuleFromKind } from './moduleCatalog.js';
 import { autoLayoutKitchen } from './kitchen.js';
 
-function longestFreeWallFt(room) {
-  const walls = room.walls || [];
-  if (!walls.length) {
-    return Math.max(Number(room.widthFt?.v ?? 10) || 10, Number(room.lengthFt?.v ?? 12) || 12);
-  }
-  let best = 0;
-  for (const w of walls) {
-    const len = Number(w.lengthFt?.v ?? 0) || 0;
-    const ops = (w.openings || []).reduce((a, o) => a + (Number(o.widthFt?.v ?? 0) || 0), 0);
-    best = Math.max(best, r2(Math.max(0, len - ops)));
-  }
-  return best || 10;
+function plainDims(room) {
+  const widthFt = Math.max(3, Number(room.widthFt?.v ?? room.widthFt ?? 10) || 10);
+  const lengthFt = Math.max(3, Number(room.lengthFt?.v ?? room.lengthFt ?? 12) || 12);
+  const ceilingFt = Math.max(6, Number(room.ceilingFt?.v ?? room.ceilingFt ?? 10) || 10);
+  return { widthFt, lengthFt, ceilingFt };
 }
 
-function roundDownHalf(v) {
-  return Math.max(0, Math.floor((Number(v) || 0) * 2 + 1e-9) / 2);
+function wallsMapFromRoom(room, widthFt, lengthFt) {
+  const out = {};
+  if (Array.isArray(room.walls)) {
+    for (const w of room.walls) {
+      if (!w?.side) continue;
+      out[w.side] = {
+        lengthFt: Number(w.lengthFt?.v ?? w.lengthFt ?? wallLength(w.side, widthFt, lengthFt)),
+        openings: (w.openings || []).map((o) => ({
+          id: o.id,
+          kind: o.kind || 'door',
+          offsetFt: Number(o.offsetFt?.v ?? o.offsetFt ?? 0),
+          widthFt: Number(o.widthFt?.v ?? o.widthFt ?? 3),
+          heightFt: Number(o.heightFt?.v ?? o.heightFt ?? (o.kind === 'window' ? 4 : 7)),
+          sillFt: Number.isFinite(Number(o.sillFt)) ? Number(o.sillFt) : o.kind === 'window' ? 3 : 0,
+        })),
+      };
+    }
+  } else if (room.walls && typeof room.walls === 'object') {
+    for (const s of SIDES) {
+      if (room.walls[s]) out[s] = room.walls[s];
+    }
+  }
+  return out;
+}
+
+function segmentSpan(segment, desiredW, len) {
+  const segLen = r2(segment.u1 - segment.u0);
+  const w = Math.min(desiredW, segLen);
+  if (segment.u0 <= 0.01) return { u0: 0, u1: r2(w), netFt: r2(w) };
+  if (segment.u1 >= len - 0.01) return { u0: r2(len - w), u1: r2(len), netFt: r2(w) };
+  const u0 = r2(segment.u0 + (segLen - w) / 2);
+  return { u0, u1: r2(u0 + w), netFt: r2(w) };
+}
+
+function makeRun(id, side, role, W, L, u0, u1, rows, extra = {}) {
+  const len = wallLength(side, W, L);
+  const netFt = r2(u1 - u0);
+  return {
+    id,
+    side,
+    wall: side,
+    role,
+    lengthFt: len,
+    u0: r2(u0),
+    u1: r2(u1),
+    deductFt: r2(len - netFt),
+    netFt,
+    cornerEnd: extra.cornerEnd ?? null,
+    rows,
+  };
 }
 
 function fillWardrobeRow(netFt, doorsStyle, newId) {
@@ -40,7 +85,6 @@ function fillWardrobeRow(netFt, doorsStyle, newId) {
     return mods;
   }
 
-  // Hinged: add one drawer bank (1.5 ft) if run >= 6 ft, fill rest with 2 ft hinged sections
   if (rem >= 6) {
     mods.push(createModuleFromKind('ward-drawer', { width: 1.5 }, newId));
     rem = r2(rem - 1.5);
@@ -83,381 +127,357 @@ function fillLoftRow(netFt, loftH, newId) {
   return mods;
 }
 
-// §8.4 Bedroom engine (master, bedroom, kids, guest)
+// U5 Bedroom engine (master, bedroom, kids, guest) via planBedroom + planRuns (for L/U)
 export function autoLayoutBedroom(room, opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'bm_' + (++seq));
+  const { widthFt: W, lengthFt: L, ceilingFt: ceiling } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
   const isMaster = room.type === 'master';
-  const isKids = room.type === 'kids';
-  const W = Number(room.widthFt?.v ?? 10) || 10;
-  const L = Number(room.lengthFt?.v ?? 12) || 12;
-  const ceiling = Number(room.ceilingFt?.v ?? 10) || 10;
   const area = r2(W * L);
   const options = { ...(room.options || {}), ...(opts.options || {}) };
   const layout = opts.layout || room.layout || 'straight';
-  const cornerDepth = opts.config?.cornerDepth ?? 2;
+  const bedSize = options.bedSize || (isMaster ? 'king' : area >= 100 ? 'queen' : 'single');
+  const cap = options.wardrobeWidth > 0 ? r2(Number(options.wardrobeWidth)) : isMaster ? 9 : 6;
+  const depth = 2;
 
-  const freeWall = longestFreeWallFt(room);
-  const cap = isMaster ? 9 : 6;
-  const mainWardLen =
-    options.wardrobeWidth > 0
-      ? r2(Number(options.wardrobeWidth))
-      : Math.max(2, roundDownHalf(Math.min(freeWall, cap)));
+  const bp = planBedroom({
+    widthFt: W,
+    lengthFt: L,
+    walls,
+    bedSize,
+    wardrobeDepth: depth,
+    wardrobeMaxWidthFt: cap,
+  });
 
-  const rawWardRuns =
-    layout === 'L'
-      ? [
-          { wall: 'N', lengthFt: mainWardLen },
-          { wall: 'E', lengthFt: Math.max(4, roundDownHalf(Math.min(W, 6))) },
-        ]
-      : layout === 'U'
-      ? [
-          { wall: 'N', lengthFt: mainWardLen },
-          { wall: 'E', lengthFt: Math.max(4, roundDownHalf(Math.min(W, 6))) },
-          { wall: 'W', lengthFt: Math.max(4, roundDownHalf(Math.min(W, 6))) },
-        ]
-      : [{ wall: 'N', lengthFt: mainWardLen }];
-
-  const deducted = applyCornerDeduction(layout, rawWardRuns, cornerDepth);
+  const warnings = (bp.issues || []).map((i) => i.message);
   const includeWardrobe = options.wardrobe !== false;
   const includeLoft = options.loft !== false && ceiling - 7 >= 1.5;
   const loftH = r2(Math.min(2.0, Math.max(0, ceiling - 7.0)));
-
   const runs = [];
+  let wallSummary = '';
+
   if (includeWardrobe) {
-    deducted.forEach((r, i) => {
-      const tall = fillWardrobeRow(r.netFt, options.wardrobeDoors || 'hinged', id);
-      const wloft = includeLoft ? fillLoftRow(r.netFt, loftH, id) : [];
-      runs.push({
-        id: id(),
-        wall: r.wall,
-        role: i === 0 ? 'main' : 'return',
-        lengthFt: r.lengthFt,
-        deductFt: r.deductFt,
-        netFt: r.netFt,
-        rows: { tall, wloft },
+    if (layout === 'L' || layout === 'U') {
+      const allowed = SIDES.filter((s) => s !== bp.bedWall);
+      const pr = planRuns({
+        widthFt: W,
+        lengthFt: L,
+        layout,
+        walls,
+        allowed,
+        depth,
       });
-    });
-  }
-
-  // Bed wall (placed on S wall opposite N wardrobe)
-  const includeBed = options.bed !== false;
-  if (includeBed) {
-    const bedSize =
-      options.bedSize ||
-      (isMaster ? 'king' : area >= 100 ? 'queen' : 'single');
-    const bedW = bedSize === 'king' ? 6.0 : bedSize === 'queen' ? 5.0 : 3.0;
-    const sideCount =
-      options.sideTables !== undefined
-        ? Number(options.sideTables)
-        : bedSize === 'single'
-        ? 1
-        : 2;
-
-    const floorMods = [];
-    if (sideCount >= 1) floorMods.push(createModuleFromKind('sidetable', { width: 1.5 }, id));
-    if (isKids && options.bunk) {
-      floorMods.push(createModuleFromKind('kids-bunk', { width: 3.0, depth: 6.5 }, id));
+      warnings.push(...(pr.issues || []).map((i) => i.message));
+      for (const r of pr.runs) {
+        const cappedNet = Math.min(r.netFt, r.role === 'main' ? cap : Math.max(3, Math.min(6, r.netFt)));
+        const u1 = r2(r.u0 + cappedNet);
+        const tall = fillWardrobeRow(cappedNet, options.wardrobeDoors || 'hinged', id);
+        const wloft = includeLoft ? fillLoftRow(cappedNet, loftH, id) : [];
+        runs.push(
+          makeRun(r.id || id(), r.side, r.role, W, L, r.u0, u1, { tall, ...(wloft.length ? { wloft } : {}) }, { cornerEnd: r.cornerEnd })
+        );
+      }
+      wallSummary = `Wardrobe (${layout}) on ${pr.runs.map((r) => r.side).join(' + ')} (bed on ${bp.bedWall})`;
+    } else if (bp.wardrobe?.run) {
+      const wr = bp.wardrobe.run;
+      const tall = fillWardrobeRow(wr.netFt, options.wardrobeDoors || 'hinged', id);
+      const wloft = includeLoft ? fillLoftRow(wr.netFt, loftH, id) : [];
+      runs.push(
+        makeRun(wr.id || id(), wr.side, 'main', W, L, wr.u0, wr.u1, { tall, ...(wloft.length ? { wloft } : {}) })
+      );
+      const relation = oppositeSide(bp.bedWall) === wr.side ? ' (opposite the bed)' : ` (bed on ${bp.bedWall})`;
+      wallSummary = `Wardrobe on ${wr.side} wall${relation}`;
     } else {
-      floorMods.push(
-        createModuleFromKind(
-          'bed',
-          { width: bedW, depth: 6.5, parts: { storage: options.bedStorage || 'hydraulic' } },
-          id
-        )
-      );
+      wallSummary = 'No wall is long enough for wardrobe';
     }
-    if (sideCount >= 2) floorMods.push(createModuleFromKind('sidetable', { width: 1.5 }, id));
-
-    const panelMods = [];
-    if (options.headboard !== false && !(isKids && options.bunk)) {
-      panelMods.push(
-        createModuleFromKind('headboard', { width: r2(bedW + 1.0), height: 4.0, elevation: 1.5 }, id)
-      );
-    }
-
-    const bedWallLen = Math.max(
-      W,
-      r2(floorMods.reduce((a, m) => a + m.width, 0))
-    );
-    runs.push({
-      id: id(),
-      wall: 'S',
-      role: 'main',
-      lengthFt: bedWallLen,
-      deductFt: 0,
-      netFt: bedWallLen,
-      rows: { floor: floorMods, panel: panelMods },
-    });
   }
 
-  // Optional Study / Dresser / Bedroom TV on W wall (when layout is straight/L)
-  const extraDesk = [];
-  const extraPanel = [];
-  if (options.studyTable) extraDesk.push(createModuleFromKind('desk-study', {}, id));
-  if (options.dresser) extraDesk.push(createModuleFromKind('dresser', {}, id));
-  if (options.bedroomTv) extraPanel.push(createModuleFromKind('bedroom-tv', {}, id));
-  if (extraDesk.length || extraPanel.length) {
-    const extLen = Math.max(
-      L,
-      r2(extraDesk.reduce((a, m) => a + m.width, 0)),
-      r2(extraPanel.reduce((a, m) => a + m.width, 0))
-    );
-    runs.push({
-      id: id(),
-      wall: layout === 'U' ? 'S' : 'W',
-      role: 'main',
-      lengthFt: extLen,
-      deductFt: 0,
-      netFt: extLen,
-      rows: {
-        ...(extraDesk.length ? { desk: extraDesk } : {}),
-        ...(extraPanel.length ? { panel: extraPanel } : {}),
-      },
-    });
-  }
-
-  return { runs, warnings: [] };
+  return {
+    runs,
+    warnings,
+    fixtures: bp.fixtures || [],
+    bedWall: bp.bedWall,
+    wallSummary,
+  };
 }
 
-// §8.4 Living / TV
+// U5 Living / TV via chooseWall
 export function autoLayoutLiving(room, opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'lv_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
   const options = { ...(room.options || {}), ...(opts.options || {}) };
-  const freeWall = longestFreeWallFt(room);
-  const tvW = options.tvWidth > 0 ? r2(Number(options.tvWidth)) : Math.max(4, r2(Math.min(freeWall, 9)));
+  const tvW = options.tvWidth > 0 ? r2(Number(options.tvWidth)) : 9;
+  const preferred = Array.isArray(room.allowedWalls) && room.allowedWalls.length
+    ? SIDES.filter((s) => !room.allowedWalls.includes(s))
+    : [];
+
+  const pick =
+    chooseWall({
+      widthFt: W,
+      lengthFt: L,
+      walls,
+      needFt: Math.min(tvW, Math.max(4, Math.min(W, L))),
+      avoid: ['door', 'window'],
+      prefer: ['opposite-door', 'longest'],
+      exclude: preferred,
+    }) ||
+    chooseWall({
+      widthFt: W,
+      lengthFt: L,
+      walls,
+      needFt: 4,
+      exclude: preferred,
+    });
+
+  if (!pick) {
+    return { runs: [], warnings: ['No wall is long enough for TV unit'], wallSummary: 'No wall is long enough' };
+  }
+
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, Math.min(tvW, len), len);
   const runs = [
-    {
-      id: id(),
-      wall: 'N',
-      role: 'main',
-      lengthFt: tvW,
-      deductFt: 0,
-      netFt: tvW,
-      rows: {
-        panel: [createModuleFromKind('tv-panel', { width: tvW, height: 7.0, elevation: 0 }, id)],
-      },
-    },
+    makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, {
+      panel: [createModuleFromKind('tv-panel', { width: span.netFt, height: 7.0, elevation: 0 }, id)],
+    }),
   ];
-  if (options.sofaPaneling) {
-    const pw = Math.min(freeWall, 8);
-    runs.push({
-      id: id(),
-      wall: 'S',
-      role: 'main',
-      lengthFt: pw,
-      deductFt: 0,
-      netFt: pw,
-      rows: { panel: [createModuleFromKind('sofa-paneling', { width: pw }, id)] },
-    });
-  }
-  if (options.windowSeating) {
-    runs.push({
-      id: id(),
-      wall: 'E',
-      role: 'main',
-      lengthFt: 4,
-      deductFt: 0,
-      netFt: 4,
-      rows: { floor: [createModuleFromKind('seating', { width: 4 }, id)] },
-    });
-  }
-  return { runs, warnings: [] };
+
+  return {
+    runs,
+    warnings: [],
+    wallSummary: `TV unit on ${pick.side} wall`,
+  };
 }
 
-// §7.3 & §8.4 Foyer (2.5' default = 17.5; >= 4' uses shoe-cabinet + foyer-bench + foyer-mirror = width * 7)
+// U5 Foyer / Entry via chooseWall (adjacent to entrance door, depth 1.35)
 export function autoLayoutFoyer(room, opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'fy_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
   const options = { ...(room.options || {}), ...(opts.options || {}) };
   const totalW = options.shoeWidth > 0 ? r2(Number(options.shoeWidth)) : 2.5;
+  const exclude = Array.isArray(room.allowedWalls) && room.allowedWalls.length
+    ? SIDES.filter((s) => !room.allowedWalls.includes(s))
+    : [];
 
-  if (totalW >= 4) {
-    const cabW = r2(Math.max(2, totalW - 1.5));
-    const benchW = r2(totalW - cabW);
-    return {
-      runs: [
-        {
-          id: id(),
-          wall: 'N',
-          role: 'main',
-          lengthFt: totalW,
-          deductFt: 0,
-          netFt: totalW,
-          rows: {
-            tall: [
-              createModuleFromKind('shoe-cabinet', { width: cabW, height: 7.0 }, id),
-              createModuleFromKind('foyer-bench', { width: benchW, height: 1.5 }, id),
-            ],
-            panel: [
-              { id: id(), kind: 'gap', width: cabW },
-              createModuleFromKind('foyer-mirror', { width: benchW, height: 4.5, elevation: 2.5 }, id),
-            ],
-          },
-        },
+  const pick = chooseWall({
+    widthFt: W,
+    lengthFt: L,
+    walls,
+    needFt: Math.min(2.5, totalW),
+    avoid: ['door'],
+    prefer: ['adjacent-door'],
+    exclude,
+  });
+
+  if (!pick) {
+    return { runs: [], warnings: ['No wall is long enough for shoe rack'], wallSummary: 'No wall is long enough' };
+  }
+
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, totalW, len);
+  const depth = 1.35;
+
+  let rows;
+  if (span.netFt >= 4) {
+    const cabW = r2(Math.max(2, span.netFt - 1.5));
+    const benchW = r2(span.netFt - cabW);
+    rows = {
+      tall: [
+        createModuleFromKind('shoe-cabinet', { width: cabW, height: 7.0, depth }, id),
+        createModuleFromKind('foyer-bench', { width: benchW, height: 1.5, depth }, id),
       ],
-      warnings: [],
+      panel: [
+        { id: id(), kind: 'gap', width: cabW },
+        createModuleFromKind('foyer-mirror', { width: benchW, height: 4.5, elevation: 2.5, depth: 0.2 }, id),
+      ],
+    };
+  } else {
+    rows = {
+      tall: [createModuleFromKind('shoe-cabinet', { width: span.netFt, height: 7.0, depth }, id)],
     };
   }
 
   return {
-    runs: [
-      {
-        id: id(),
-        wall: 'N',
-        role: 'main',
-        lengthFt: totalW,
-        deductFt: 0,
-        netFt: totalW,
-        rows: {
-          tall: [createModuleFromKind('shoe-cabinet', { width: totalW, height: 7.0 }, id)],
-        },
-      },
-    ],
+    runs: [makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, rows)],
     warnings: [],
+    wallSummary: `Shoe rack on ${pick.side} wall (next to entrance door)`,
   };
 }
 
-// Dining / Crockery (§7.3, §8.4)
+// U5 Dining / Crockery via chooseWall
 export function autoLayoutDining(room, opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'dn_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
   const options = { ...(room.options || {}), ...(opts.options || {}) };
   const crockW = options.crockeryWidth > 0 ? r2(Number(options.crockeryWidth)) : 2.5;
-  const runs = [
-    {
-      id: id(),
-      wall: 'N',
-      role: 'main',
-      lengthFt: crockW,
-      deductFt: 0,
-      netFt: crockW,
-      rows: {
-        tall: [
-          createModuleFromKind('crockery', { width: crockW, height: 7.0, parts: { doors: 2, glassDoors: 1, light: true } }, id),
-        ],
-      },
-    },
-  ];
-  if (options.breakfastCounter) {
-    runs.push({
-      id: id(),
-      wall: 'E',
-      role: 'main',
-      lengthFt: 4,
-      deductFt: 0,
-      netFt: 4,
-      rows: { desk: [createModuleFromKind('breakfast-counter', { width: 4, height: 2.0 }, id)] },
-    });
+  const exclude = Array.isArray(room.allowedWalls) && room.allowedWalls.length
+    ? SIDES.filter((s) => !room.allowedWalls.includes(s))
+    : [];
+
+  const pick = chooseWall({
+    widthFt: W,
+    lengthFt: L,
+    walls,
+    needFt: Math.min(2.5, crockW),
+    avoid: ['door', 'window'],
+    prefer: ['longest'],
+    exclude,
+  });
+
+  if (!pick) {
+    return { runs: [], warnings: ['No wall is long enough for crockery unit'], wallSummary: 'No wall is long enough' };
   }
-  return { runs, warnings: [] };
+
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, crockW, len);
+  const runs = [
+    makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, {
+      tall: [
+        createModuleFromKind('crockery', { width: span.netFt, height: 7.0, parts: { doors: 2, glassDoors: 1, light: true } }, id),
+      ],
+    }),
+  ];
+
+  return {
+    runs,
+    warnings: [],
+    wallSummary: `Crockery on ${pick.side} wall`,
+  };
 }
 
+// U5 Utility via planRuns + new autoLayoutKitchen
 export function autoLayoutUtility(room, opts = {}, newId) {
-  const len = Math.max(4, r2(Number(room.widthFt?.v ?? 6) || 6));
+  const { widthFt: W, lengthFt: L, ceilingFt: ceiling } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
+  const plan = planRuns({
+    widthFt: W,
+    lengthFt: L,
+    layout: 'straight',
+    walls,
+    allowed: Array.isArray(room.allowedWalls) && room.allowedWalls.length ? room.allowedWalls : undefined,
+  });
   const res = autoLayoutKitchen(
     {
-      layout: 'straight',
-      runLengths: [len],
-      ceilingFt: Number(room.ceilingFt?.v ?? 10) || 10,
+      runs: plan.runs,
+      ceilingFt: ceiling,
       brief: { drawers: 2, baskets: 0, profileShutters: 0, loft: false, cutlery: false },
       config: opts.config || {},
     },
     newId
   );
   return {
-    runs: res.runs.map((r, i) => ({
-      ...r,
-      id: (newId ? newId() : 'ut_' + i),
-      wall: 'N',
-      role: 'main',
-    })),
-    warnings: res.warnings,
+    runs: res.runs.map((r) => ({ ...r, wall: r.side })),
+    warnings: [...(plan.issues || []).map((i) => i.message), ...res.warnings],
+    wallSummary: `Utility counter on ${plan.runs[0]?.side || 'N'} wall`,
   };
 }
 
+// U5 Study via chooseWall (desk depth 2.0)
 export function autoLayoutStudy(room, _opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'st_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
+  const exclude = Array.isArray(room.allowedWalls) && room.allowedWalls.length
+    ? SIDES.filter((s) => !room.allowedWalls.includes(s))
+    : [];
+
+  const pick = chooseWall({
+    widthFt: W,
+    lengthFt: L,
+    walls,
+    needFt: 3.5,
+    avoid: ['door'],
+    prefer: ['longest'],
+    exclude,
+  });
+
+  if (!pick) {
+    return { runs: [], warnings: ['No wall is long enough for study desk'], wallSummary: 'No wall is long enough' };
+  }
+
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, 5.5, len);
+  const shelfW = Math.min(4.0, span.netFt);
   return {
     runs: [
-      {
-        id: id(),
-        wall: 'N',
-        role: 'main',
-        lengthFt: 5.5,
-        deductFt: 0,
-        netFt: 5.5,
-        rows: {
-          desk: [createModuleFromKind('study-desk', { width: 5.5, height: 2.5 }, id)],
-          panel: [createModuleFromKind('study-shelf', { width: 4.0, height: 5.0, elevation: 2.5 }, id)],
-        },
-      },
+      makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, {
+        desk: [createModuleFromKind('study-desk', { width: span.netFt, height: 2.5, depth: 2.0 }, id)],
+        panel: [
+          createModuleFromKind('study-shelf', { width: shelfW, height: 5.0, elevation: 2.5, depth: 0.9 }, id),
+          ...(span.netFt - shelfW > 0.02 ? [{ id: id(), kind: 'gap', width: r2(span.netFt - shelfW) }] : []),
+        ],
+      }),
     ],
     warnings: [],
+    wallSummary: `Study desk on ${pick.side} wall`,
   };
 }
 
-export function autoLayoutPuja(_room, _opts = {}, newId) {
+export function autoLayoutPuja(room, _opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'pj_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
+  const pick = chooseWall({ widthFt: W, lengthFt: L, walls, needFt: 2.5, avoid: ['door'], prefer: ['longest'] });
+  if (!pick) return { runs: [], warnings: ['No wall is long enough for puja unit'], wallSummary: 'No wall is long enough' };
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, 2.5, len);
   return {
     runs: [
-      {
-        id: id(),
-        wall: 'N',
-        role: 'main',
-        lengthFt: 2.5,
-        deductFt: 0,
-        netFt: 2.5,
-        rows: { tall: [createModuleFromKind('puja-unit', { width: 2.5, height: 4.0, elevation: 2.5 }, id)] },
-      },
+      makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, {
+        tall: [createModuleFromKind('puja-unit', { width: span.netFt, height: 4.0, elevation: 2.5 }, id)],
+      }),
     ],
     warnings: [],
+    wallSummary: `Puja unit on ${pick.side} wall`,
   };
 }
 
-export function autoLayoutBathroom(_room, _opts = {}, newId) {
+export function autoLayoutBathroom(room, _opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'bt_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
+  const pick = chooseWall({ widthFt: W, lengthFt: L, walls, needFt: 2, avoid: ['door'] });
+  if (!pick) return { runs: [], warnings: ['No wall is long enough for vanity'], wallSummary: 'No wall is long enough' };
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, 3.0, len);
   return {
     runs: [
-      {
-        id: id(),
-        wall: 'N',
-        role: 'main',
-        lengthFt: 3.0,
-        deductFt: 0,
-        netFt: 3.0,
-        rows: { desk: [createModuleFromKind('vanity', { width: 3.0, height: 2.5 }, id)] },
-      },
+      makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, {
+        desk: [createModuleFromKind('vanity', { width: span.netFt, height: 2.5 }, id)],
+      }),
     ],
     warnings: [],
+    wallSummary: `Vanity on ${pick.side} wall`,
   };
 }
 
-export function autoLayoutBalcony(_room, _opts = {}, newId) {
+export function autoLayoutBalcony(room, _opts = {}, newId) {
   let seq = 0;
   const id = newId || (() => 'bl_' + (++seq));
+  const { widthFt: W, lengthFt: L } = plainDims(room);
+  const walls = wallsMapFromRoom(room, W, L);
+  const pick = chooseWall({ widthFt: W, lengthFt: L, walls, needFt: 3, avoid: ['door'] });
+  if (!pick) return { runs: [], warnings: ['No wall is long enough for balcony unit'], wallSummary: 'No wall is long enough' };
+  const len = wallLength(pick.side, W, L);
+  const span = segmentSpan(pick.segment, 7.0, len);
+  const storageW = Math.min(3.0, span.netFt);
+  const seatW = r2(span.netFt - storageW);
+  const tall = [createModuleFromKind('balcony-storage', { width: storageW, height: 3.0 }, id)];
+  if (seatW >= 1) tall.push(createModuleFromKind('balcony-seat', { width: seatW, height: 1.5 }, id));
+  else if (seatW > 0) tall[0].width = span.netFt;
   return {
-    runs: [
-      {
-        id: id(),
-        wall: 'N',
-        role: 'main',
-        lengthFt: 7.0,
-        deductFt: 0,
-        netFt: 7.0,
-        rows: {
-          tall: [
-            createModuleFromKind('balcony-storage', { width: 3.0, height: 3.0 }, id),
-            createModuleFromKind('balcony-seat', { width: 4.0, height: 1.5 }, id),
-          ],
-        },
-      },
-    ],
+    runs: [makeRun(id(), pick.side, 'main', W, L, span.u0, span.u1, { tall })],
     warnings: [],
+    wallSummary: `Balcony storage on ${pick.side} wall`,
   };
 }
 

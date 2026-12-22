@@ -291,6 +291,7 @@ export function BriefCard({
                             { value: 'L', label: 'L-Shape' },
                             { value: 'U', label: 'U-Shape' },
                             { value: 'parallel', label: 'Parallel' },
+                            { value: 'island', label: 'Island' },
                           ]}
                         />
                         <Select

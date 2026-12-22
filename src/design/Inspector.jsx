@@ -1,8 +1,11 @@
 // src/design/Inspector.jsx — Right 340px Inspector with Selected | Add | Room tabs (§9.1).
 import React, { useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, DoorOpen } from 'lucide-react';
 import { isWoodworkRoom } from '../core/roomTypes.js';
+import { SIDES } from '../core/frames.js';
 import { computeTotals, formatINR } from '../core/money.js';
+import { wallHasDoor } from './geometryAdapter.js';
+import { DesignDoctor } from './DesignDoctor.jsx';
 import { Tabs } from '../ui/Tabs.jsx';
 import { Chips } from '../ui/Chips.jsx';
 import { Segmented } from '../ui/Segmented.jsx';
@@ -50,10 +53,14 @@ export function Inspector({
   onAddPaletteModule,
   onStartPlace,
   onChangeLayout,
+  onToggleWall,
   onChangeStyle,
   onChangeRoomOptions,
   onRegenerateDesign,
   onChangeSpec,
+  validation,
+  onSelectIssue,
+  onFixIssue,
 }) {
   const [confirmRegen, setConfirmRegen] = useState(false);
 
@@ -87,6 +94,15 @@ export function Inspector({
           { value: 'selected', label: 'Selected' },
           { value: 'add', label: 'Add' },
           { value: 'room', label: 'Room' },
+          {
+            value: 'check',
+            label:
+              (validation?.errors?.length || 0) > 0
+                ? `Check (${validation.errors.length})`
+                : (validation?.warnings?.length || 0) > 0
+                ? `Check (${validation.warnings.length})`
+                : 'Check',
+          },
         ]}
         className="px-2"
       />
@@ -173,6 +189,42 @@ export function Inspector({
                     options={shapes}
                   />
                 </div>
+
+                {/* Kitchen walls chips (N, E, S, W) — used walls are filled; door icon if wall has an opening */}
+                {(room.type === 'kitchen' || room.type === 'utility') && onToggleWall && (
+                  <div className="space-y-1.5">
+                    <span className="block text-[12px] font-semibold uppercase tracking-wide text-muted">
+                      Kitchen walls
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {SIDES.map((side) => {
+                        const used = (room.runs || []).some((r) => (r.side || r.wall) === side);
+                        const allowed = Array.isArray(room.allowedWalls)
+                          ? room.allowedWalls.includes(side)
+                          : true;
+                        const hasDoor = wallHasDoor(room, side);
+                        return (
+                          <button
+                            key={side}
+                            type="button"
+                            onClick={() => onToggleWall(side)}
+                            title={`Wall ${side}${used ? ' (used)' : ''}${hasDoor ? ' · has door' : ''}`}
+                            className={`flex-1 h-9 px-2 rounded-input border text-[13px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                              used
+                                ? 'bg-brand text-white border-brand'
+                                : allowed
+                                ? 'bg-surface text-ink border-border hover:bg-canvas'
+                                : 'bg-canvas text-muted border-border opacity-50 line-through'
+                            }`}
+                          >
+                            <span>{side}</span>
+                            {hasDoor && <DoorOpen className="w-3.5 h-3.5 opacity-80" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <span className="block text-[12px] font-semibold uppercase tracking-wide text-muted">
@@ -341,6 +393,15 @@ export function Inspector({
               )}
             </div>
           </div>
+        )}
+
+        {inspectorTab === 'check' && (
+          <DesignDoctor
+            validation={validation}
+            onSelectIssue={onSelectIssue}
+            onFixIssue={onFixIssue}
+            onRegenerate={triggerRegenerate}
+          />
         )}
       </div>
 

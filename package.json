@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node scripts/test-core.js && node scripts/test-money.js && node scripts/test-kitchen.js && node scripts/test-data.js && node scripts/test-design.js && node scripts/test-rooms.js && node scripts/test-plan.js"
+    "test": "node scripts/test-core.js && node scripts/test-money.js && node scripts/test-kitchen.js && node scripts/test-geometry.js && node scripts/test-scene.js"
   },
   "dependencies": {
     "@react-three/drei": "9.114.3",

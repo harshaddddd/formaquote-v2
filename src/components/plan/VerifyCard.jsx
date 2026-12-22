@@ -29,6 +29,8 @@ const FRIDGE_RESERVE_FT = 2.33; // 2'-4" (§11.5)
 export function VerifyCard({
   plan = {},
   mode = 'ftin',
+  userKitchenLayout = '',
+  onChangeKitchenLayout,
   onUpdatePlan,
   onAcceptNotePatch,
   onAddCustomNoteItem,
@@ -552,23 +554,22 @@ export function VerifyCard({
                   <Select
                     aria-label="Kitchen shape"
                     size="sm"
-                    value={kitchenRoom.kitchen?.layoutGuess || 'L'}
-                    onChange={(layoutGuess) =>
+                    value={userKitchenLayout || kitchenRoom.userLayout || kitchenRoom.kitchen?.layoutGuess || 'auto'}
+                    onChange={(nextLayout) => {
                       updateOneRoom(kitchenRoom.id, {
-                        kitchen: {
-                          ...(kitchenRoom.kitchen || { runs: [] }),
-                          layoutGuess,
-                        },
-                      })
-                    }
+                        userLayout: nextLayout === 'auto' ? undefined : nextLayout,
+                      });
+                      if (onChangeKitchenLayout) onChangeKitchenLayout(nextLayout);
+                    }}
                     options={[
+                      { value: 'auto', label: 'Auto (from plan)' },
                       { value: 'straight', label: 'Straight' },
                       { value: 'L', label: 'L-Shape' },
                       { value: 'U', label: 'U-Shape' },
                       { value: 'parallel', label: 'Parallel' },
                       { value: 'island', label: 'Island' },
                     ]}
-                    className="w-32"
+                    className="w-36"
                   />
                   <Button
                     size="sm"

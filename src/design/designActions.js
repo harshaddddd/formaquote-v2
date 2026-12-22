@@ -11,7 +11,9 @@ import {
   insertModule,
   rowTotal,
 } from '../core/rowOps.js';
-import { applyCornerDeduction } from '../core/geometry.js';
+import { planRuns, resolveLayout } from '../core/runs.js';
+import { ROW_GEOMETRY, upperTop } from '../core/rows.js';
+import { validateRoom } from '../core/validate.js';
 import { autoLayoutKitchen } from '../core/kitchen.js';
 import { autoLayoutGenericRoom } from '../core/roomEngines.js';
 import { syncCivilDesignLines } from '../core/civilCalc.js';
@@ -19,8 +21,7 @@ import { getModuleDef, createModuleFromKind, ROW_DEFAULTS } from '../core/module
 import { buildKitchenBriefForStyle } from '../core/constraints.js';
 import { syncDesignLines } from '../core/billingBridge.js';
 import { uid, makeDim, createDefaultWalls } from '../data/factories.js';
-
-const WALL_ORDER = ['N', 'E', 'W', 'S'];
+import { toPlainRoom, formatKitchenToast } from './geometryAdapter.js';
 
 function syncRoom(room, env = {}) {
   const nextItems = syncDesignLines(room, env.catalog || [], {
@@ -34,33 +35,44 @@ function syncRoom(room, env = {}) {
 }
 
 export function defaultRunLengthsForLayout(layout, room) {
-  const W = Number(room.widthFt?.v ?? 10) || 10;
-  const L = Number(room.lengthFt?.v ?? 11.5) || 11.5;
-  const main = Math.max(4, r2(Math.max(W, L)));
-  const ret = Math.max(4, r2(Math.min(W, L) >= 6 ? 6 : Math.min(W, L)));
-  if (layout === 'L') return [main, ret];
-  if (layout === 'U') return [main, ret, ret];
-  if (layout === 'parallel') return [main, main];
-  if (layout === 'island') return [main, Math.max(4, r2(main - 3))];
-  return [main];
+  const plain = toPlainRoom(room);
+  const plan = planRuns({
+    widthFt: plain.widthFt,
+    lengthFt: plain.lengthFt,
+    layout: layout || 'L',
+    walls: plain.walls,
+  });
+  return plan.runs.map((r) => r.lengthFt);
 }
 
 export function generateKitchenForRoom(room, env = {}, overrides = {}) {
-  const layout = overrides.layout || room.layout || 'L';
+  const plain = toPlainRoom(room);
   const style = overrides.style || room.style || 'balanced';
-  const ceilingFt = Number(room.ceilingFt?.v ?? 10) || 10;
-  const runLengths =
-    overrides.runLengths ||
-    (room.runs && room.runs.length === defaultRunLengthsForLayout(layout, room).length
-      ? room.runs.map((r) => r.lengthFt)
-      : defaultRunLengthsForLayout(layout, room));
+  const ceilingFt = plain.ceilingFt;
+  const userLayout = overrides.layout !== undefined ? overrides.layout : room.layout;
+  const resolved = resolveLayout({
+    userLayout: overrides.layoutSource === 'plan' || overrides.layoutSource === 'auto' ? undefined : userLayout,
+    aiGuess: overrides.aiGuess || room.layoutSuggested,
+    aiConfidence: overrides.aiConfidence || room.layoutSuggestedConfidence,
+    widthFt: plain.widthFt,
+    lengthFt: plain.lengthFt,
+  });
 
-  const deducted = applyCornerDeduction(
-    layout,
-    runLengths.map((l) => ({ lengthFt: l })),
-    env.designRules?.cornerDepth ?? 2
-  );
-  const totalNet = r2(deducted.reduce((a, r) => a + r.netFt, 0));
+  const allowed = overrides.allowedWalls !== undefined ? overrides.allowedWalls : room.allowedWalls;
+  const preferredMain = overrides.preferredMain !== undefined ? overrides.preferredMain : room.preferredMain;
+  const depth = ROW_GEOMETRY.base.depth;
+
+  const plan = planRuns({
+    widthFt: plain.widthFt,
+    lengthFt: plain.lengthFt,
+    layout: resolved.layout,
+    walls: plain.walls,
+    allowed: Array.isArray(allowed) && allowed.length ? allowed : undefined,
+    preferredMain: preferredMain || undefined,
+    depth,
+  });
+
+  const totalNet = r2(plan.runs.reduce((a, r) => a + r.netFt, 0));
   const styledBrief = buildKitchenBriefForStyle(
     style,
     totalNet,
@@ -70,8 +82,7 @@ export function generateKitchenForRoom(room, env = {}, overrides = {}) {
 
   const res = autoLayoutKitchen(
     {
-      layout,
-      runLengths,
+      runs: plan.runs,
       ceilingFt,
       brief: styledBrief,
       config: env.designRules || {},
@@ -79,29 +90,26 @@ export function generateKitchenForRoom(room, env = {}, overrides = {}) {
     () => uid('mod')
   );
 
-  // Enrich each generated module with depth & elevation from moduleCatalog
-  const runs = res.runs.map((r, i) => {
+  const loftElev = upperTop();
+  const runs = res.runs.map((r) => {
     const enrichRow = (rowName, mods) =>
       (mods || []).map((m) => {
         const def = getModuleDef(m.kind);
         const elevation =
           rowName === 'loft'
-            ? r2(Math.max(0, ceilingFt - (m.height || def.h)))
+            ? loftElev
             : ROW_DEFAULTS[rowName]?.elevation ?? def.elevation ?? 0;
+        const rowGeom = ROW_GEOMETRY[rowName] || { depth: def.d };
         return {
           ...m,
-          depth: m.depth ?? def.d,
+          depth: m.depth ?? rowGeom.depth ?? def.d,
           elevation,
           parts: { ...(def.defaultParts || {}), ...(m.parts || {}) },
         };
       });
     return {
-      id: room.runs?.[i]?.id || uid('run'),
-      wall: room.runs?.[i]?.wall || WALL_ORDER[i % WALL_ORDER.length],
-      role: i === 0 ? 'main' : 'return',
-      lengthFt: r.lengthFt,
-      deductFt: r.deductFt,
-      netFt: r.netFt,
+      ...r,
+      wall: r.side, // keep legacy alias in sync for 2D views until U3/U5
       rows: {
         base: enrichRow('base', r.rows.base),
         upper: enrichRow('upper', r.rows.upper),
@@ -109,6 +117,30 @@ export function generateKitchenForRoom(room, env = {}, overrides = {}) {
       },
     };
   });
+
+  const candidatePlain = { ...plain, runs };
+  const validation = validateRoom(candidatePlain, [], { minAisle: 3.5 });
+  const planErrors = (plan.issues || []).filter((i) => i.severity === 'error');
+  const planWarnings = (plan.issues || []).filter((i) => i.severity === 'warn');
+  const allErrors = [...planErrors, ...validation.errors];
+  const allWarnings = [
+    ...planWarnings,
+    ...validation.warnings,
+    ...(res.warnings || []).map((msg) => ({ severity: 'warn', code: 'LAYOUT_WARN', message: msg })),
+  ];
+  const allIssues = [...allErrors, ...allWarnings];
+
+  if (allErrors.length > 0 && !overrides.allowInvalid) {
+    return {
+      ok: false,
+      room,
+      errors: allErrors,
+      warnings: allWarnings.map((w) => w.message),
+      issues: allIssues,
+      validation: { ok: false, errors: allErrors, warnings: allWarnings, issues: allIssues },
+      toastText: '',
+    };
+  }
 
   const nextSpec =
     style === 'budget' && room.spec?.shutter
@@ -119,13 +151,27 @@ export function generateKitchenForRoom(room, env = {}, overrides = {}) {
 
   const updated = {
     ...room,
-    layout,
+    layout: plan.layout,
+    layoutSource: overrides.layoutSource || resolved.source,
     style,
     spec: nextSpec,
     runs,
+    aisleFt: plan.aisle ?? null,
+    allowedWalls: allowed ?? room.allowedWalls ?? null,
+    preferredMain: preferredMain ?? room.preferredMain ?? null,
+    needsRegenerate: false,
     options: { ...(room.options || {}), hasManualEdits: false },
   };
-  return { room: syncRoom(updated, env), warnings: res.warnings };
+
+  return {
+    ok: true,
+    room: syncRoom(updated, env),
+    errors: [],
+    warnings: allWarnings.map((w) => w.message),
+    issues: allIssues,
+    validation: { ok: true, errors: [], warnings: allWarnings, issues: allIssues },
+    toastText: formatKitchenToast(plan.layout, runs, plan.aisle ?? null, env.displayUnit || 'ftin'),
+  };
 }
 
 export function generateDesignForRoom(room, env = {}, overrides = {}, project = null) {
@@ -176,12 +222,24 @@ export function generateDesignForRoom(room, env = {}, overrides = {}, project = 
   const mergedOptions = { ...(room.options || {}), ...(overrides.options || {}) };
   const targetRoom = { ...room, layout, style, options: mergedOptions };
   const res = autoLayoutGenericRoom(targetRoom, { layout, options: mergedOptions, config: env.designRules || {} }, () => uid('mod'));
+  const plainCandidate = toPlainRoom({ ...targetRoom, runs: res.runs });
+  const validation = validateRoom(plainCandidate, res.fixtures || []);
   const updated = {
     ...targetRoom,
     runs: res.runs,
+    wallSummary: res.wallSummary || '',
+    fixtures: res.fixtures || [],
+    needsRegenerate: false,
     options: { ...mergedOptions, hasManualEdits: false },
   };
-  return { room: syncRoom(updated, env), warnings: res.warnings || [] };
+  return {
+    ok: validation.ok,
+    room: syncRoom(updated, env),
+    errors: validation.errors,
+    warnings: [...(res.warnings || []), ...validation.warnings.map((w) => w.message)],
+    validation,
+    toastText: res.wallSummary || '',
+  };
 }
 
 function mapRunRow(room, runId, rowName, rowFn, env) {
@@ -373,25 +431,48 @@ export function moveRoomModule(room, runId, rowName, fromIdx, toIdx, env) {
 }
 
 export function updateRunLength(room, runId, newLengthFt, env) {
-  const cornerDepth = env.designRules?.cornerDepth ?? 2;
-  const rawRuns = (room.runs || []).map((r) =>
-    r.id === runId ? { ...r, lengthFt: Math.max(1, r2(newLengthFt)) } : r
-  );
-  const deducted = applyCornerDeduction(room.layout || 'straight', rawRuns, cornerDepth);
-  const runs = deducted.map((r) => {
+  const nextLen = Math.max(1, r2(newLengthFt));
+  const runs = (room.runs || []).map((r) => {
     if (r.id !== runId) return r;
+    const deductFt = Number(r.deductFt) || 0;
+    const u0 = Number.isFinite(Number(r.u0)) ? Number(r.u0) : deductFt;
+    const netFt = Math.max(1, r2(nextLen - deductFt));
+    const u1 = r2(u0 + netFt);
     const nextRows = {};
     for (const [rowName, mods] of Object.entries(r.rows || {})) {
       if (!mods.length) {
         nextRows[rowName] = mods;
       } else {
-        const { row } = fitRowToLength(mods, r.netFt, uid('gap'), 0.25);
+        const { row } = fitRowToLength(mods, netFt, uid('gap'), 0.25);
         nextRows[rowName] = row;
       }
     }
-    return { ...r, rows: nextRows };
+    return { ...r, lengthFt: nextLen, netFt, u0, u1, rows: nextRows };
   });
   return syncRoom({ ...room, runs }, env);
+}
+
+export function fixDesignIssue(room, issue, fixAction, env = {}) {
+  if (!room || !issue) return { ok: false, room };
+  if (fixAction === 'use-straight') {
+    return generateDesignForRoom(room, env, { layout: 'straight', layoutSource: 'user' });
+  }
+  if (fixAction === 'use-L') {
+    return generateDesignForRoom(room, env, { layout: 'L', layoutSource: 'user' });
+  }
+  if (fixAction === 'fit-row' && issue.runId) {
+    const run = (room.runs || []).find((r) => r.id === issue.runId);
+    if (!run) return { ok: false, room };
+    const nextRows = {};
+    for (const [rowName, mods] of Object.entries(run.rows || {})) {
+      if (!mods.length) nextRows[rowName] = mods;
+      else nextRows[rowName] = fitRowToLength(mods, run.netFt, uid('gap'), 0.01).row;
+    }
+    const nextRuns = room.runs.map((r) => (r.id === run.id ? { ...r, rows: nextRows } : r));
+    return { ok: true, room: syncRoom({ ...room, runs: nextRuns }, env), warnings: [] };
+  }
+  // Default: regenerate
+  return generateDesignForRoom(room, env, {});
 }
 
 export function resolveRunRowOverflow(room, runId, rowName, action, env) {

@@ -4,7 +4,7 @@ import { r2 } from './measure.js';
 export const ROW_DEFAULTS = {
   base: { elevation: 0, height: 2.5, depth: 2.0 },
   upper: { elevation: 4.5, height: 2.5, depth: 1.0 },
-  loft: { elevation: 8.0, height: 2.0, depth: 2.0 },
+  loft: { elevation: 7.0, height: 2.0, depth: 1.0 },
   tall: { elevation: 0, height: 7.0, depth: 2.0 },
   wloft: { elevation: 7.0, height: 2.0, depth: 2.0 },
   floor: { elevation: 0, height: 1.5, depth: 2.0 },
@@ -43,7 +43,7 @@ export const MODULE_CATALOG_LIST = [
   M('upper-shutter', 'Wall cabinet', 'Upar ka cabinet', 'upper', ['kitchen', 'utility'], 2.0, 2.5, 1.0, 1.0, 3.0, { doors: 2, shelves: 1, handles: 'g-profile' }, { area: 'topCabinet' }),
   M('upper-glass', 'Glass-profile wall cabinet', 'Glass wala darwaza cabinet', 'upper', ['kitchen'], 2.0, 2.5, 1.0, 1.5, 3.0, { doors: 2, shelves: 2, handles: 'none' }, { area: 'topCabinet', doors: 'profileShutter' }, { standardWidths: [1.5, 2, 2.5, 3] }),
   M('upper-chimney', 'Chimney space', 'Chimney ki jagah', 'upper', ['kitchen'], 3.0, 2.5, 1.5, 2.5, 3.5, {}, { type: 'none' }, { standardWidths: [2.5, 3, 3.5] }),
-  M('loft-shutter', 'Loft cabinet', 'Upar ka loft storage', 'loft', ['kitchen'], 3.0, 2.0, 2.0, 1.0, 4.0, { doors: 2, handles: 'g-profile' }, { area: 'kitchenLoft' }, { standardWidths: [1.5, 2, 2.5, 3, 3.5, 4] }),
+  M('loft-shutter', 'Loft cabinet', 'Upar ka loft storage', 'loft', ['kitchen'], 3.0, 2.0, 1.0, 1.0, 4.0, { doors: 2, handles: 'g-profile' }, { area: 'kitchenLoft' }, { standardWidths: [1.5, 2, 2.5, 3, 3.5, 4] }),
   M('tall-pantry', 'Pantry / tall unit', 'Lamba pantry storage', 'tall', ['kitchen'], 2.0, 7.0, 2.0, 1.5, 3.0, { doors: 2, shelves: 5, pullout: false, handles: 'g-profile' }, { area: 'pantry' }, { standardWidths: [1.5, 2, 2.5, 3] }),
   M('tall-oven', 'Oven / microwave housing', 'Oven tall unit', 'tall', ['kitchen'], 2.0, 7.0, 2.0, 2.0, 2.5, { doors: 2, drawers: 1, handles: 'g-profile' }, { area: 'pantry' }, { standardWidths: [2, 2.25, 2.5] }),
 

@@ -15,15 +15,23 @@ import {
   Eraser,
   Lock,
   Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { useProjectStore } from '../store/projectStore.js';
 import { useAppStore } from '../store/appStore.js';
 import { useStudioStore } from '../store/studioStore.js';
 import { toast } from '../store/toastStore.js';
 import { GLOSSARY } from '../data/seeds.js';
+import { SIDES } from '../core/frames.js';
 import { computeTotals, formatINR } from '../core/money.js';
 import {
+  formatLayoutBadge,
+  LAYOUT_LABELS,
+  validateSavedRoom,
+} from './geometryAdapter.js';
+import {
   generateDesignForRoom,
+  fixDesignIssue,
   updateRoomModule,
   resizeRoomBoundary,
   splitRoomModule,
@@ -76,6 +84,7 @@ export function DesignStudio() {
   const setActiveRoomId = useProjectStore((s) => s.setActiveRoomId);
   const addRoom = useProjectStore((s) => s.addRoom);
   const updateRoom = useProjectStore((s) => s.updateRoom);
+  const setRoomLayout = useProjectStore((s) => s.setRoomLayout);
   const setRoomSpec = useProjectStore((s) => s.setRoomSpec);
 
   const catalog = useAppStore((s) => s.catalog);
@@ -109,10 +118,14 @@ export function DesignStudio() {
   const triggerCameraPreset = useStudioStore((s) => s.triggerCameraPreset);
   const glossaryOpen = useStudioStore((s) => s.glossaryOpen);
   const setGlossaryOpen = useStudioStore((s) => s.setGlossaryOpen);
+  const showGeometryDebug = useStudioStore((s) => s.showGeometryDebug);
+  const toggleGeometryDebug = useStudioStore((s) => s.toggleGeometryDebug);
 
   const [addRoomOpen, setAddRoomOpen] = useState(false);
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const [pendingLayoutChange, setPendingLayoutChange] = useState(null); // { layout, source }
+  const [validation, setValidation] = useState({ ok: true, errors: [], warnings: [], issues: [] });
 
   const rooms = project?.rooms || [];
   const room = rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
@@ -126,13 +139,27 @@ export function DesignStudio() {
       catalogMapping: settings?.catalogMapping || {},
       designRules: settings?.designRules || {},
       propertyStatus: project?.client?.propertyStatus || 'new',
+      displayUnit: mode,
     }),
-    [catalog, specOptions, project?.brief?.tier, project?.client?.propertyStatus, settings]
+    [catalog, specOptions, project?.brief?.tier, project?.client?.propertyStatus, settings, mode]
   );
+
+  // Debounced Design Doctor validation (150 ms) after every room change (U2)
+  useEffect(() => {
+    if (!room) {
+      setValidation({ ok: true, errors: [], warnings: [], issues: [] });
+      return;
+    }
+    const timer = setTimeout(() => {
+      setValidation(validateSavedRoom(room));
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [room]);
 
   // Reset run index & selection when room switches
   useEffect(() => {
     setActiveRunIndex(0);
+    setPendingLayoutChange(null);
     clearSelection();
   }, [room?.id, setActiveRunIndex, clearSelection]);
 
@@ -232,12 +259,90 @@ export function DesignStudio() {
   });
 
   const handleRegenerate = (overrides = {}) => {
-    const { room: nextRoom, warnings } = generateDesignForRoom(room, env, overrides, project);
-    updateRoom(room.id, nextRoom);
+    const res = generateDesignForRoom(room, env, overrides, project);
+    if (res.ok === false && res.errors?.length) {
+      // Do NOT save invalid design; open Design Doctor with the errors (U2)
+      setValidation(res.validation || { ok: false, errors: res.errors, warnings: [], issues: res.errors });
+      setInspectorTab('check');
+      toast.error(res.errors[0].message);
+      return false;
+    }
+    updateRoom(room.id, res.room);
+    if (res.validation) setValidation(res.validation);
+    setPendingLayoutChange(null);
     setActiveRunIndex(0);
     clearSelection();
-    if (warnings && warnings.length) toast.warning(warnings[0]);
-    else toast.success(`${room.name} design generated & quote synced`);
+    if (res.toastText) {
+      toast.success(res.toastText);
+      if (res.warnings && res.warnings.length) toast.warning(res.warnings[0]);
+    } else if (res.warnings && res.warnings.length) {
+      toast.warning(res.warnings[0]);
+    } else {
+      toast.success(`${room.name} design generated & quote synced`);
+    }
+    return true;
+  };
+
+  const handleChangeLayout = (layout) => {
+    setRoomLayout(room.id, layout, 'user');
+    if (room.options?.hasManualEdits && (room.runs || []).length > 0) {
+      setPendingLayoutChange({ layout, source: 'user' });
+      return;
+    }
+    handleRegenerate({ layout, layoutSource: 'user' });
+  };
+
+  const handleToggleWall = (side) => {
+    const current = Array.isArray(room.allowedWalls) && room.allowedWalls.length
+      ? room.allowedWalls
+      : SIDES;
+    const exists = current.includes(side);
+    const nextAllowed = exists ? current.filter((s) => s !== side) : [...current, side];
+    if (nextAllowed.length === 0) {
+      toast.warning('Keep at least one wall enabled for the kitchen.');
+      return;
+    }
+    updateRoom(room.id, (r) => ({ ...r, allowedWalls: nextAllowed }));
+    if (room.options?.hasManualEdits && (room.runs || []).length > 0) {
+      setPendingLayoutChange({ layout: room.layout || 'L', source: room.layoutSource || 'user', allowedWalls: nextAllowed });
+      return;
+    }
+    handleRegenerate({ allowedWalls: nextAllowed });
+  };
+
+  const handleSelectIssue = (issue) => {
+    if (!issue) return;
+    if (issue.runId) {
+      const idx = (room.runs || []).findIndex((r) => r.id === issue.runId);
+      if (idx !== -1) setActiveRunIndex(idx);
+    }
+    if (issue.moduleId) {
+      for (const r of room.runs || []) {
+        for (const [rName, mods] of Object.entries(r.rows || {})) {
+          if ((mods || []).some((m) => m.id === issue.moduleId)) {
+            select({ kind: 'module', runId: r.id, rowName: rName, moduleId: issue.moduleId }, { openCard: false });
+            setHighlightedIds([issue.moduleId]);
+            return;
+          }
+        }
+      }
+    }
+  };
+
+  const handleFixIssue = (issue, fixAction) => {
+    const res = fixDesignIssue(room, issue, fixAction, env);
+    if (res.ok === false && res.errors?.length) {
+      setValidation(res.validation || { ok: false, errors: res.errors, warnings: [], issues: res.errors });
+      toast.error(res.errors[0].message);
+      return;
+    }
+    if (res.room) {
+      updateRoom(room.id, res.room);
+      const nextVal = res.validation || validateSavedRoom(res.room);
+      setValidation(nextVal);
+      if (res.toastText) toast.success(res.toastText);
+      else toast.success('Applied fix');
+    }
   };
 
   const handleUpdateModule = (runId, rowName, moduleId, patch) => {
@@ -372,7 +477,33 @@ export function DesignStudio() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Wall choice summary badge for non-kitchen rooms (U5 §7) */}
+          {room.wallSummary && room.type !== 'kitchen' && (
+            <Badge variant="neutral">{room.wallSummary}</Badge>
+          )}
+
+          {/* Layout Badge (U2) */}
+          {room.type !== 'civil' && room.type !== 'gifts' && (
+            <Select
+              aria-label="Room layout badge"
+              size="sm"
+              value={room.layout || 'straight'}
+              onChange={handleChangeLayout}
+              options={(room.type === 'kitchen' || room.type === 'utility'
+                ? ['straight', 'L', 'U', 'parallel', 'island']
+                : ['straight', 'L', 'U']
+              ).map((val) => ({
+                value: val,
+                label:
+                  val === (room.layout || 'straight')
+                    ? formatLayoutBadge(val, room.layoutSource)
+                    : LAYOUT_LABELS[val],
+              }))}
+              className="w-48"
+            />
+          )}
+
           {/* 4. Style preset */}
           {room.type !== 'civil' && room.type !== 'gifts' && (
             <Select
@@ -404,6 +535,14 @@ export function DesignStudio() {
                   })),
               },
               {
+                label: showGeometryDebug ? 'Hide Geometry debug' : 'Geometry debug',
+                icon: <LayoutGrid className="w-4 h-4" />,
+                onClick: () => {
+                  if (view !== '3d') setView('3d');
+                  toggleGeometryDebug();
+                },
+              },
+              {
                 label: 'What does this mean? (Glossary)',
                 icon: <HelpCircle className="w-4 h-4" />,
                 onClick: () => setGlossaryOpen(true),
@@ -431,6 +570,61 @@ export function DesignStudio() {
 
         {/* Centre: Canvas + Live Strip */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          {/* Legacy migration banner (U1/U2) */}
+          {room.needsRegenerate && (
+            <div className="bg-[#FEF4E4] border-b border-[#F3D8A8] px-4 py-2 text-[13px] text-[#8A5A12] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>This saved design uses the older wall format. Regenerate to align it with the new geometry engine.</span>
+              </div>
+              <Button size="sm" variant="primary" onClick={() => handleRegenerate()}>
+                Regenerate design
+              </Button>
+            </div>
+          )}
+
+          {/* Layout changed banner when manual edits exist (U2) */}
+          {pendingLayoutChange && (
+            <div className="bg-[#EEF4FC] border-b border-[#C7DCF6] px-4 py-2 text-[13px] text-[#1D4E89] flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Layout changed to <strong>{LAYOUT_LABELS[pendingLayoutChange.layout] || pendingLayoutChange.layout}</strong>. Regenerate design?
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() =>
+                    handleRegenerate({
+                      layout: pendingLayoutChange.layout,
+                      layoutSource: pendingLayoutChange.source,
+                      ...(pendingLayoutChange.allowedWalls ? { allowedWalls: pendingLayoutChange.allowedWalls } : {}),
+                    })
+                  }
+                >
+                  Regenerate
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setPendingLayoutChange(null)}>
+                  Keep current
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Design Doctor blocking error banner (U2) */}
+          {(validation?.errors?.length || 0) > 0 && (
+            <div className="bg-[#FDECEC] border-b border-[#F4C2C2] px-4 py-2 text-[13px] text-danger flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  This design has <strong>{validation.errors.length} problem{validation.errors.length === 1 ? '' : 's'}</strong>. Fix them before sending a quote.
+                </span>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setInspectorTab('check')}>
+                Open Design Check
+              </Button>
+            </div>
+          )}
+
           {room.type === 'civil' ? (
             <CivilTable
               project={project}
@@ -567,6 +761,7 @@ export function DesignStudio() {
             >
               <LazyScene3D
                 room={room}
+                validation={validation}
                 activeRunIndex={activeRunIndex}
                 selection={selection}
                 hoveredId={hoveredId}
@@ -683,11 +878,15 @@ export function DesignStudio() {
           onJumpToQuoteLine={() => navigate(`/project/${project.id}/quote`)}
           onAddPaletteModule={handleAddPaletteModule}
           onStartPlace={setPlacingKind}
-          onChangeLayout={(layout) => handleRegenerate({ layout })}
+          onChangeLayout={handleChangeLayout}
+          onToggleWall={handleToggleWall}
           onChangeStyle={(style) => handleRegenerate({ style })}
           onChangeRoomOptions={(optPatch) => handleRegenerate({ options: optPatch })}
           onRegenerateDesign={() => handleRegenerate()}
           onChangeSpec={(key, val) => setRoomSpec(room.id, key, val, specOptions, catalog)}
+          validation={validation}
+          onSelectIssue={handleSelectIssue}
+          onFixIssue={handleFixIssue}
         />
       </div>
 

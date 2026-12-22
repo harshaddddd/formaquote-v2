@@ -1,10 +1,10 @@
-// src/core/kitchen.js — kitchen auto-layout + "design to billing" bridge. PURE.
-// Rows are stored from the corner end outward (the renderer mirrors them as needed).
+// src/core/kitchen.js — kitchen auto-layout on PLANNED RUNS + "design to billing" bridge. PURE.
+// v2: takes the runs from planRuns() (which walls, where they start and end). Rows are stored in PHYSICAL order along each wall.
 import { r2 } from './measure.js';
-import { applyCornerDeduction } from './geometry.js';
+import { ROW_GEOMETRY, upperTop } from './rows.js';
 
 export const KITCHEN_DEFAULTS = {
-  baseH: 2.5, upperH: 2.5, loftH: 2, loftMinCeilingFt: 9, cornerDepth: 2,
+  baseH: 2.5, upperH: 2.5, loftH: 2, loftMinCeilingFt: 9, cornerW: 3,
   drawerEveryFt: 3, gallerySetsPerDrawer: 0.8, carcassFactor: 0.92,
 };
 
@@ -33,51 +33,56 @@ function fillRow(remaining, kind, prefs, mk) {
   return out;
 }
 
+// input: { runs (from planRuns), ceilingFt, brief:{drawers,baskets,profileShutters,loft,cutlery,fridge}, config }
 export function autoLayoutKitchen(input, newId) {
   const cfg = { ...KITCHEN_DEFAULTS, ...(input.config || {}) };
   const brief = input.brief || {};
   const ceiling = input.ceilingFt || 10;
   let n = 0; const id = newId || (() => 'm' + (++n));
+  const top = upperTop();
+  const loftHeight = ceiling - top - cfg.loftH < 0.5 ? r2(ceiling - top) : cfg.loftH;     // never leave a thin slot above the loft
+  const heightOf = { base: cfg.baseH, upper: cfg.upperH, loft: loftHeight };
   const mk = (kind, width, extra) => {
     const d = MODULE_DEFS[kind];
-    const row = d.row; const height = row === 'base' ? cfg.baseH : row === 'upper' ? cfg.upperH : cfg.loftH;
-    return { id: id(), kind, width: r2(width), height, minWidth: d.minW, maxWidth: d.maxW, ...(extra || {}) };
+    return { id: id(), kind, width: r2(width), height: heightOf[d.row], depth: ROW_GEOMETRY[d.row].depth, minWidth: d.minW, maxWidth: d.maxW, ...(extra || {}) };
   };
-  const runs = applyCornerDeduction(input.layout, input.runLengths.map((l) => ({ lengthFt: l })), cfg.cornerDepth)
-    .map((r) => ({ ...r, rows: { base: [], upper: [], loft: [] }, left: r.netFt }));
-  const totalNet = r2(runs.reduce((a, r) => a + r.netFt, 0));
+  const runs = input.runs.map((r) => ({ ...r, rows: { base: [], upper: [], loft: [] }, left: r.netFt, corners: [] }));
   const warnings = [];
+  const totalNet = r2(runs.reduce((a, r) => a + r.netFt, 0));
+
+  runs.forEach((run) => {                                    // corner units belong to the MAIN run, at the end(s) that touch the corner
+    if (run.role !== 'main' || !run.cornerEnd) return;
+    const count = run.cornerEnd === 'both' ? 2 : 1;
+    for (let i = 0; i < count; i++) { run.corners.push(mk('base-corner', cfg.cornerW)); run.left = r2(run.left - cfg.cornerW); }
+    if (run.left < 0) warnings.push('Main run is too short for its corner unit(s)');
+  });
 
   const drawers = brief.drawers !== undefined ? brief.drawers : Math.max(2, Math.round(totalNet / cfg.drawerEveryFt));
   const units = Math.ceil(drawers / 3); const per = units ? Math.floor(drawers / units) : 0; const extra = units ? drawers % units : 0;
-  const required = [];
-  const corners = input.layout === 'L' ? 1 : input.layout === 'U' ? 2 : 0;
-  for (let i = 0; i < corners; i++) required.push({ kind: 'base-corner', end: i === 1 ? 'end' : 'start' });
-  required.push({ kind: 'base-sink' }, { kind: 'base-hob' });
+  const required = [{ kind: 'base-sink' }, { kind: 'base-hob' }];
   for (let i = 0; i < units; i++) required.push({ kind: 'base-drawer', extra: { parts: { drawers: per + (i < extra ? 1 : 0), cutlery: i === 0 && brief.cutlery !== false } } });
   const baskets = brief.baskets !== undefined ? brief.baskets : 2;
   if (baskets > 0) required.push({ kind: 'base-basket', extra: { parts: { baskets } } });
   if (brief.fridge) required.push({ kind: 'base-fridge' });
 
-  // first-fit placement, main run first
-  const endMods = [];
-  for (const req of required) {
+  const placed = new Map(runs.map((r) => [r.id, []]));
+  for (const req of required) {                              // first-fit, main run first
     const m = mk(req.kind, MODULE_DEFS[req.kind].w, req.extra);
     const run = runs.find((r) => r.left + 1e-9 >= m.width);
     if (!run) { warnings.push('Could not place ' + req.kind + ': runs are too short'); continue; }
-    run.left = r2(run.left - m.width);
-    if (req.end === 'end') endMods.push(m); else run.rows.base.push(m);
+    run.left = r2(run.left - m.width); placed.get(run.id).push(m);
   }
+  const loftOn = brief.loft !== false && ceiling >= cfg.loftMinCeilingFt && loftHeight >= 1;
   runs.forEach((run, i) => {
-    const mine = i === 0 ? endMods : [];
-    run.rows.base.push(...fillRow(run.left, 'base-shutter', [2.5, 2, 1.5, 1], mk), ...mine);
-    // upper row covers the same net length; one glass-profile cabinet (2 doors) on the main run when profile shutters are wanted
+    const rest = [...placed.get(run.id), ...fillRow(run.left, 'base-shutter', [2.5, 2, 1.5, 1], mk)];
+    const c = run.corners;
+    run.rows.base = !c.length ? rest : run.cornerEnd === 'start' ? [c[0], ...rest] : run.cornerEnd === 'end' ? [...rest, c[0]] : [c[0], ...rest, c[1]];   // only the MAIN run owns corner units
+    if (run.role === 'island') { delete run.left; delete run.corners; return; }       // islands carry base units only
     const wantGlass = i === 0 && (brief.profileShutters === undefined ? 2 : brief.profileShutters) > 0;
     const glass = wantGlass ? [mk('upper-glass', 2, { parts: { doors: 2 } })] : [];
-    const glassW = glass.length ? glass[0].width : 0;
-    run.rows.upper.push(...glass, ...fillRow(r2(run.netFt - glassW), 'upper-shutter', [2.5, 2, 1.5, 1], mk));
-    if (brief.loft !== false && ceiling >= cfg.loftMinCeilingFt) run.rows.loft.push(...fillRow(run.netFt, 'loft-shutter', [3, 2.5, 2, 1.5, 1], mk));
-    delete run.left;
+    run.rows.upper = [...glass, ...fillRow(r2(run.netFt - (glass.length ? 2 : 0)), 'upper-shutter', [2.5, 2, 1.5, 1], mk)];
+    if (loftOn) run.rows.loft = fillRow(run.netFt, 'loft-shutter', [3, 2.5, 2, 1.5, 1], mk);
+    delete run.left; delete run.corners;
   });
   return { runs, warnings, totalNet };
 }
@@ -85,22 +90,21 @@ export function autoLayoutKitchen(input, newId) {
 const sum = (a) => r2(a.reduce((x, y) => x + y, 0));
 export function billKitchen(layoutResult, config) {
   const cfg = { ...KITCHEN_DEFAULTS, ...(config || {}) };
-  const all = (row) => layoutResult.runs.flatMap((r) => r.rows[row]);
+  const all = (row) => layoutResult.runs.flatMap((r) => r.rows[row] || []);
   const billedBase = all('base').filter((m) => !(MODULE_DEFS[m.kind] && MODULE_DEFS[m.kind].billed === false));
   const area = (mods) => sum(mods.map((m) => m.width * m.height));
-  // readable Excel-style expression: widths grouped by height, e.g. "15.5*2.5" or "11.5*3+4*2.5"
-  const expr = (mods) => {
+  const expr = (mods) => {                                   // readable Excel-style expression: widths grouped by height
     const byH = new Map();
     mods.forEach((m) => byH.set(m.height, r2((byH.get(m.height) || 0) + m.width)));
     return [...byH.entries()].map(([h, w]) => w + '*' + h).join('+');
   };
-  const shutter = area(billedBase); const top = area(all('upper')); const loft = area(all('loft'));
+  const shutter = area(billedBase); const topArea = area(all('upper')); const loft = area(all('loft'));
   const drawers = billedBase.reduce((a, m) => a + ((m.parts && m.parts.drawers) || 0), 0);
   return {
     shutter: { unit: 'sqft', qty: shutter, expr: expr(billedBase) },
-    topCabinet: { unit: 'sqft', qty: top, expr: expr(all('upper')) },
+    topCabinet: { unit: 'sqft', qty: topArea, expr: expr(all('upper')) },
     loft: { unit: 'sqft', qty: loft, expr: expr(all('loft')) },
-    carcass: { unit: 'sqft', qty: Math.round((shutter + top) * cfg.carcassFactor) },
+    carcass: { unit: 'sqft', qty: Math.round((shutter + topArea) * cfg.carcassFactor) },
     matrixbox: { unit: 'nos', qty: drawers },
     matrixboxGallery: { unit: 'nos', qty: Math.round(drawers * cfg.gallerySetsPerDrawer) },
     cutleryTray: { unit: 'nos', qty: billedBase.filter((m) => m.parts && m.parts.cutlery).length },

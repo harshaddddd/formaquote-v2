@@ -33,6 +33,7 @@ import {
   buildDimensionSchedule,
 } from '../core/exportUtils.js';
 import { getCachedSnapshot } from '../design/snapshot3D.js';
+import { validateSavedRoom } from '../design/geometryAdapter.js';
 import { Button } from '../ui/Button.jsx';
 import { Badge } from '../ui/Badge.jsx';
 import { Segmented } from '../ui/Segmented.jsx';
@@ -57,7 +58,23 @@ export function PreviewTab({ onOpenTerms }) {
   const [hideRates, setHideRates] = useState(false);
 
   const totals = useMemo(() => (project ? computeTotals(project) : null), [project]);
-  const auditIssues = useMemo(() => (project ? auditQuotation(project) : []), [project]);
+  const auditIssues = useMemo(() => {
+    if (!project) return [];
+    const base = auditQuotation(project);
+    const designErrs = [];
+    for (const r of project.rooms || []) {
+      if (r.includeInTotal === false || r.isAlternative) continue;
+      const v = validateSavedRoom(r);
+      if (!v.ok) {
+        designErrs.push({
+          type: 'design_errors',
+          roomId: r.id,
+          message: `${r.name} has ${v.errors.length} design error(s) — fix in Design Studio before sending`,
+        });
+      }
+    }
+    return [...designErrs, ...base];
+  }, [project]);
 
   const siblingRevisions = useMemo(() => {
     if (!project) return [];
@@ -106,7 +123,7 @@ export function PreviewTab({ onOpenTerms }) {
   const giftRooms = rooms.filter((r) => r.isFreeGift);
   const altRooms = rooms.filter((r) => !r.isFreeGift && (r.isAlternative || r.includeInTotal === false));
   const designAppendixRooms = rooms.filter(
-    (r) => !r.flags?.hideInPdf && (r.runs || []).length > 0
+    (r) => !r.flags?.hideInPdf && (r.runs || []).length > 0 && validateSavedRoom(r).ok
   );
 
   const handleCopyWhatsApp = async () => {

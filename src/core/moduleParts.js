@@ -16,7 +16,7 @@ function clampBox(box, W, H, D) {
   return { ...box, x: r2(x), y: r2(y), z: r2(z), w: r2(w), h: r2(h), d: r2(d) };
 }
 
-function addHandle(out, modId, idx, fx, fy, fw, fh, fz, handleStyle, W, H, D) {
+function addHandle(out, modId, idx, fx, fy, fw, fh, fz, handleStyle, W, H, D, edge = 'top') {
   if (handleStyle === 'none') return;
   const hZ = Math.min(D - 0.02, fz);
   const hD = Math.min(0.04, Math.max(0.01, D - hZ));
@@ -42,18 +42,19 @@ function addHandle(out, modId, idx, fx, fy, fw, fh, fz, handleStyle, W, H, D) {
       )
     );
   } else {
-    // G-profile sleek bar across top of front
-    const barW = Math.max(0.1, fw - 0.12);
+    // G-profile sleek 0.04 ft groove: top edge on base/drawers, bottom edge on upper/loft cabinets (U4 §6.2)
+    const barW = Math.max(0.1, fw - 0.1);
+    const barY = edge === 'bottom' ? fy + 0.04 : fy + fh - 0.08;
     out.push(
       clampBox(
         {
           id: `${modId}-hdl-${idx}`,
           type: 'handle',
           x: fx + (fw - barW) / 2,
-          y: fy + fh - 0.1,
+          y: barY,
           z: hZ,
           w: barW,
-          h: 0.05,
+          h: 0.04,
           d: hD,
           material: 'handle',
           userData: { moduleId: modId, partId: `hdl-${idx}` },
@@ -66,7 +67,7 @@ function addHandle(out, modId, idx, fx, fy, fw, fh, fz, handleStyle, W, H, D) {
   }
 }
 
-function buildDoors(out, modId, count, startY, availH, bodyD, W, H, D, mat, handleStyle, type = 'door') {
+function buildDoors(out, modId, count, startY, availH, bodyD, W, H, D, mat, handleStyle, type = 'door', handleEdge = 'top') {
   const n = Math.max(1, Math.min(4, count || 1));
   const totalGap = GROOVE * (n + 1);
   const doorW = Math.max(0.1, (W - totalGap) / n);
@@ -94,7 +95,7 @@ function buildDoors(out, modId, count, startY, availH, bodyD, W, H, D, mat, hand
         D
       )
     );
-    addHandle(out, modId, i, dx, startY + GROOVE, doorW, availH - GROOVE * 2, fZ + fT, handleStyle, W, H, D);
+    addHandle(out, modId, i, dx, startY + GROOVE, doorW, availH - GROOVE * 2, fZ + fT, handleStyle, W, H, D, handleEdge);
   }
 }
 
@@ -358,9 +359,26 @@ export function moduleParts(mod, ctx = {}) {
       clampBox({ id: `${mod.id}-front`, type: 'panel', x: 0, y: bodyY, z: Math.max(0, D - 0.06), w: W, h: bodyH, d: 0.06, material: shutterMat, userData: { moduleId: mod.id, partId: 'front' } }, W, H, D)
     );
   } else {
-    const doorCount = parts.doors || (W >= 2.5 ? 2 : 1);
+    // U4 §6.2: doors(width) = width <= 1.5 ? 1 : width <= 3.25 ? 2 : 3
+    const autoDoors = W <= 1.5 ? 1 : W <= 3.25 ? 2 : 3;
+    const doorCount = mod.parts?.doors ? Number(mod.parts.doors) : autoDoors;
     const doorMat = parts.mirror ? 'glass' : shutterMat;
-    buildDoors(out, mod.id, doorCount, bodyY, bodyH, bodyD, W, H, D, doorMat, handleStyle, parts.mirror ? 'mirror' : 'door');
+    const isWallCab = mod.kind.startsWith('upper-') || mod.kind.startsWith('loft-') || mod.kind.startsWith('wloft-');
+    buildDoors(
+      out,
+      mod.id,
+      doorCount,
+      bodyY,
+      bodyH,
+      bodyD,
+      W,
+      H,
+      D,
+      doorMat,
+      handleStyle,
+      parts.mirror ? 'mirror' : 'door',
+      isWallCab ? 'bottom' : 'top'
+    );
   }
 
   return out;

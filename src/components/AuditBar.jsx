@@ -32,7 +32,7 @@ function AuditRow({ issue, onFixRate, onFixQty, onVerify, onFixSchedule, onOpenD
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-border last:border-b-0 text-[13px]">
       <div className="flex items-center gap-2 min-w-0">
-        <Badge variant={issue.type === 'zero_rate' || issue.type === 'zero_qty' ? 'danger' : 'warning'}>
+        <Badge variant={issue.type === 'zero_rate' || issue.type === 'zero_qty' || issue.type === 'design_errors' ? 'danger' : 'warning'}>
           {issue.type.replace('_', ' ')}
         </Badge>
         <span className="text-ink truncate">{issue.message}</span>
@@ -80,7 +80,7 @@ function AuditRow({ issue, onFixRate, onFixQty, onVerify, onFixSchedule, onOpenD
           </Button>
         )}
 
-        {issue.type === 'unverified_measurements' && onOpenDesign && (
+        {(issue.type === 'unverified_measurements' || issue.type === 'design_errors') && onOpenDesign && (
           <Button size="sm" variant="secondary" onClick={() => onOpenDesign(issue.roomId)}>
             Open in Design
           </Button>

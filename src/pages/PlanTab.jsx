@@ -7,6 +7,7 @@ import { toast } from '../store/toastStore.js';
 import { validatePlanRead } from '../core/aiValidate.js';
 import { CANNED_PLAN_READ_FIXTURE } from '../data/fixtures.js';
 import { createRoom, createLine } from '../data/factories.js';
+import { resolveLayout } from '../core/runs.js';
 import { generateDesignForRoom } from '../design/designActions.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.jsx';
 import { UploadCard } from '../components/plan/UploadCard.jsx';
@@ -204,14 +205,18 @@ export function PlanTab() {
     const builtRooms = included.map((vr) => {
       const safeType = vr.type === 'other' ? 'bedroom' : vr.type;
       const briefOpts = brief.roomOptions?.[safeType] || {};
-      const kitchenRunLengths =
-        safeType === 'kitchen' && vr.kitchen?.runs?.length
-          ? vr.kitchen.runs.map((r) => r.lengthFt)
-          : undefined;
-      const layout =
+      const aiGuess = vr.kitchen?.layoutGuess;
+      const aiConfidence = vr.confidence || plan.aiReading?.planInfo?.overallConfidence || 'medium';
+      const resolved =
         safeType === 'kitchen'
-          ? briefOpts.layout || (vr.kitchen?.layoutGuess !== 'unknown' ? vr.kitchen?.layoutGuess : 'L')
-          : briefOpts.layout || 'straight';
+          ? resolveLayout({
+              userLayout: vr.userLayout || briefOpts.layout,
+              aiGuess,
+              aiConfidence,
+              widthFt: vr.widthFt?.v || 10,
+              lengthFt: vr.lengthFt?.v || 12,
+            })
+          : { layout: briefOpts.layout || 'straight', source: briefOpts.layout ? 'user' : 'auto' };
 
       const baseRoom = createRoom(safeType, {
         name: vr.name,
@@ -219,16 +224,31 @@ export function PlanTab() {
         lengthFt: vr.lengthFt,
         ceilingFt: vr.ceilingFt?.v ? vr.ceilingFt : { v: brief.ceilingFt || 10, src: 'typed', verified: true },
         walls: vr.walls,
-        layout,
+        layout: resolved.layout,
+        layoutSource: resolved.source,
+        layoutSuggested: aiGuess && aiGuess !== 'unknown' ? aiGuess : undefined,
+        layoutSuggestedConfidence: aiConfidence,
         options: { ...briefOpts, ...(vr.options || {}) },
       });
 
-      const { room: designed } = generateDesignForRoom(
+      const genRes = generateDesignForRoom(
         baseRoom,
         env,
-        { layout, runLengths: kitchenRunLengths, options: briefOpts },
+        {
+          layout: resolved.layout,
+          layoutSource: resolved.source,
+          aiGuess,
+          aiConfidence,
+          options: briefOpts,
+        },
         project
       );
+      const designed = genRes.room;
+      if (genRes.ok === false && genRes.errors?.length) {
+        toast.error(`${vr.name}: ${genRes.errors[0].message}`);
+      } else if (genRes.toastText) {
+        toast.success(genRes.toastText);
+      }
 
       // Append any custom items from brief roomOptions
       const customs = (briefOpts.customItems || []).map((ci) =>
@@ -315,6 +335,27 @@ export function PlanTab() {
         <VerifyCard
           plan={plan}
           mode={mode}
+          userKitchenLayout={
+            (project.rooms || []).find((r) => r.type === 'kitchen')?.layout ||
+            brief.roomOptions?.kitchen?.layout ||
+            ''
+          }
+          onChangeKitchenLayout={(nextLayout) => {
+            const existingKitchen = (project.rooms || []).find((r) => r.type === 'kitchen');
+            if (existingKitchen) {
+              useProjectStore.getState().setRoomLayout(existingKitchen.id, nextLayout, 'user');
+            }
+            updateBrief({
+              ...brief,
+              roomOptions: {
+                ...(brief.roomOptions || {}),
+                kitchen: {
+                  ...(brief.roomOptions?.kitchen || {}),
+                  layout: nextLayout === 'auto' ? undefined : nextLayout,
+                },
+              },
+            });
+          }}
           onUpdatePlan={updatePlan}
           onAcceptNotePatch={(note, patch) => {
             const targetKey = note.target || 'master';
