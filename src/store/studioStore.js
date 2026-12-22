@@ -1,6 +1,15 @@
 // src/store/studioStore.js — Shared Design Studio state across Elevation, Plan, and 3D (§9.1).
 import { create } from 'zustand';
 
+function readInitialPaletteView() {
+  try {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('fq2_paletteView') : null;
+    return saved === 'list' ? 'list' : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
+
 export const useStudioStore = create((set) => ({
   view: 'elevation', // 'elevation' | 'plan' | '3d'
   activeRunIndex: 0,
@@ -26,6 +35,7 @@ export const useStudioStore = create((set) => ({
   showCounter: true,
   showWalls: true,
   isolateRun: false,
+  paletteView: readInitialPaletteView(), // 'grid' | 'list'
   cameraPreset: 'iso',
   cameraSeq: 0,
 
@@ -70,5 +80,14 @@ export const useStudioStore = create((set) => ({
   toggleShowCounter: () => set((s) => ({ showCounter: !s.showCounter })),
   toggleShowWalls: () => set((s) => ({ showWalls: !s.showWalls })),
   toggleIsolateRun: () => set((s) => ({ isolateRun: !s.isolateRun })),
+  setPaletteView: (paletteView) => {
+    const next = paletteView === 'list' ? 'list' : 'grid';
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('fq2_paletteView', next);
+    } catch {
+      // ignore storage errors
+    }
+    set({ paletteView: next });
+  },
   triggerCameraPreset: (preset) => set((s) => ({ cameraPreset: preset, cameraSeq: s.cameraSeq + 1 })),
 }));

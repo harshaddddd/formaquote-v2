@@ -964,6 +964,7 @@ export function DesignStudio() {
         <ModulePalette
           roomType={room.type}
           mode={mode}
+          compact
           placingKind={placingKind}
           onClickModule={handleAddPaletteModule}
         />
